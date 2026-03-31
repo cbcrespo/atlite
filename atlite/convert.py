@@ -124,7 +124,33 @@ def convert_and_aggregate(
     """
     func_name = convert_func.__name__.replace("convert_", "")
     logger.info(f"Convert and aggregate '{func_name}'.")
-    da = convert_func(cutout.data, **convert_kwds)
+
+    if cutout.module == "pecd" or cutout.module[0] == "pecd":
+        precomputed_cf = {"pv"}
+        allowed = {
+            "temperature",
+            "coefficient_of_performance",
+            "heat_demand",
+            "cooling_demand",
+            "wind",
+        }
+
+        if func_name in precomputed_cf:
+            da = cutout.data[convert_kwds["varname"]]
+        elif func_name == "coefficient_of_performance":
+            if convert_kwds.get("source") == "soil":
+                raise NotImplementedError(
+                    "Conversion function 'coefficient_of_performance' must use source='air' for module='pecd'."
+                )
+            da = convert_func(cutout.data, **convert_kwds)
+        elif func_name in allowed:
+            da = convert_func(cutout.data, **convert_kwds)
+        else:
+            raise NotImplementedError(
+                f"Conversion function '{func_name}' not implemented for module='pecd'."
+            )
+    else:
+        da = convert_func(cutout.data, **convert_kwds)
 
     no_args = all(v is None for v in [layout, shapes, matrix])
 
@@ -763,7 +789,15 @@ def convert_pv(
     return solar_panel
 
 
-def pv(cutout, panel, orientation, tracking=None, clearsky_model=None, **params):
+def pv(
+    cutout,
+    panel=None,
+    orientation=None,
+    tracking=None,
+    clearsky_model=None,
+    technology=None,
+    **params,
+):
     """
     Convert downward-shortwave, upward-shortwave radiation flux and ambient
     temperature into a pv generation time-series.
@@ -791,6 +825,11 @@ def pv(cutout, panel, orientation, tracking=None, clearsky_model=None, **params)
         model. The default choice of None will choose dependending on
         data availability, since the 'enhanced' model also
         incorporates ambient air temperature and relative humidity.
+    technology : str or None
+        Only relevant for module='pecd'. If given, must be one of
+        'industrial_rooftop', 'residential_rooftop', 'utility_fixed',
+        'utility_hsat'. Determines which pre-computed capacity factor
+        variable is used from the cutout data.
 
     Returns
     -------
@@ -817,6 +856,26 @@ def pv(cutout, panel, orientation, tracking=None, clearsky_model=None, **params)
     Eurosun (ISES Europe Solar Congress).
 
     """
+    if cutout.module == "pecd" or cutout.module[0] == "pecd":
+        if technology is None:
+            raise ValueError(
+                "For module='pecd', pv() requires a `technology` argument, one of: "
+                "'industrial_rooftop', 'residential_rooftop', 'utility_fixed', 'utility_hsat'."
+            )
+        varname = f"spv_cf_{technology}"
+        if varname not in cutout.data:
+            raise ValueError(f"Variable '{varname}' not found in cutout data.")
+        return cutout.convert_and_aggregate(
+            convert_func=convert_pv,
+            varname=varname,
+            **params,
+        )
+
+    if panel is None or orientation is None:
+        raise ValueError(
+            "Both `panel` and `orientation` must be specified for modules other than PECD."
+        )
+
     if isinstance(panel, (str | Path)):
         panel = get_solarpanelconfig(panel)
     if not callable(orientation):
